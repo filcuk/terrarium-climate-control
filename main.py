@@ -171,11 +171,19 @@ device_ip = None
 hostname = None
 server = None
 # #region agent log
+# Kept across resets so a power-cycle does not erase the failure. When the file
+# reaches DBG_MAX_BYTES it becomes DBG_OLD_FILE (the previous one is dropped),
+# so at most 2 x DBG_MAX_BYTES of flash is used: about a day per file at the
+# heartbeat rate below.
 DBG_FILE = "dbg.ndjson"
+DBG_OLD_FILE = "dbg.old.ndjson"
+DBG_MAX_BYTES = 96 * 1024
+dbg_size = -1  # bytes in DBG_FILE; read from flash on the first write
 web_accepts = 0
 web_accept_errs = 0
 dbg_beat_at = 0
-DBG_BEAT_MS = 30 * SECOND
+DBG_BEAT_MS = 5 * MINUTE
+DBG_ACCEPT_EVERY = 100
 # #endregion
 send_buf = bytearray(SEND_CHUNK)
 time_synced = False
@@ -570,6 +578,7 @@ def log(msg):
 # #region agent log
 def dbg(hid, loc, msg, data=None):
   # Compact NDJSON for pull_dbg.py → debug-0cf5c2.log. Keep payloads tiny.
+  global dbg_size
   try:
     payload = {
       "sessionId": "0cf5c2",
@@ -578,16 +587,36 @@ def dbg(hid, loc, msg, data=None):
       "message": msg,
       "data": data if data is not None else {},
       "timestamp": utime.ticks_ms(),
+      "time": timestamp(),
     }
     line = json.dumps(payload)
   except (TypeError, ValueError, MemoryError):
     return
+  if dbg_size < 0:
+    info = file_size_mtime(DBG_FILE)
+    dbg_size = info[0] if info else 0
+  if dbg_size + len(line) + 1 > DBG_MAX_BYTES:
+    dbg_rotate()
   try:
     with open(DBG_FILE, "a") as f:
       f.write(line)
       f.write("\n")
+    dbg_size += len(line) + 1
   except OSError:
     pass
+
+
+def dbg_rotate():
+  global dbg_size
+  try:
+    os.remove(DBG_OLD_FILE)
+  except OSError:
+    pass
+  try:
+    os.rename(DBG_FILE, DBG_OLD_FILE)
+  except OSError:
+    pass
+  dbg_size = 0
 
 
 def dbg_idf_free():
@@ -2149,6 +2178,12 @@ def send_download(conn, which):
     send_attachment(conn, MAINT_FILE, download_filename("maintenance.hist"))
   elif which == "fan":
     send_attachment(conn, FAN_HISTORY_FILE, download_filename("fan.hist"))
+  elif which == "debug":
+    # Older file first so the download reads oldest to newest.
+    send_sections(conn, download_filename("debug.txt"), (
+      (DBG_OLD_FILE, DBG_OLD_FILE),
+      (DBG_FILE, DBG_FILE),
+    ))
   elif which == "history":
     send_sections(conn, download_filename("climate.txt"), (
       (HISTORY_FILE, HISTORY_FILE),
@@ -2336,7 +2371,7 @@ def web_poll(now):
     return
   web_accepts += 1
   # #region agent log
-  if web_accepts <= 3 or web_accepts % 25 == 0:
+  if web_accepts <= 3 or web_accepts % DBG_ACCEPT_EVERY == 0:
     path_hint = "?"
     try:
       conn.settimeout(1)
@@ -2392,11 +2427,6 @@ load_settings()
 load_log()
 load_schedule()
 # #region agent log
-try:
-  with open(DBG_FILE, "w") as _dbg_f:
-    _dbg_f.write("")
-except OSError:
-  pass
 dbg("E", "main.py:boot", "boot", {
   "cause": RESET_CAUSE_NAMES.get(machine.reset_cause(), machine.reset_cause()),
   "mem_free": gc.mem_free(),

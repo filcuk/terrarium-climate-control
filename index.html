@@ -1013,7 +1013,7 @@ function openSheet(kind) {
   const panel = $('sheetPanel');
   panel.textContent = '';
   const choices = kind === 'download'
-    ? [['Log', 'log'], ['Climate history', 'history'], ['Fan history', 'fan'], ['Maintenance', 'maintenance'], ['All', 'all']]
+    ? [['Log', 'log'], ['Climate history', 'history'], ['Fan history', 'fan'], ['Maintenance', 'maintenance'], ['All', 'all'], ['Debug log', 'debug']]
     : [['Log', 'log'], ['Climate history', 'history'], ['Maintenance', 'maintenance'], ['All', 'all']];
   choices.forEach(([label, which]) => {
     const b = document.createElement('button');
