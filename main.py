@@ -76,6 +76,7 @@ TAP_DEDUPE_S = 60  # an NFC tap skips a kind already logged this recently
 LEGACY_KINDS = {"mist": "Mist", "feed": "Feed", "soil": "Soil", "deco": "Deco"}
 
 DEBOUNCE_MS = 50  # button must be held this long to count
+LONG_PRESS_MS = 5 * SECOND  # hold, then release, to open the WiFi setup network
 # After the fan turns ON, ignore the button briefly. Fan motors inject noise into
 # nearby GPIO lines; that noise can look like a second press and cancel a start.
 EMI_BLANK_MS = 400
@@ -159,6 +160,7 @@ weekdays = [1] * 7
 # Button, set from the pin interrupt. btn_down_at is -1 while released.
 btn_down_at = -1
 btn_press = False
+btn_long = False
 
 # WiFi / web state
 wlan = None
@@ -1679,12 +1681,16 @@ def sensor_read_now(now):
 def btn_irq(_pin):
   # Latch a press on release, so a press counts even while the loop is busy sending.
   # Runs as a hard interrupt where possible: no allocation here.
-  global btn_down_at, btn_press
+  # A hold of LONG_PRESS_MS or more opens the setup network instead of toggling the fan.
+  global btn_down_at, btn_press, btn_long
   t = utime.ticks_ms()
   if btn_pin.value() == 0:
     btn_down_at = t
   elif btn_down_at >= 0:
-    if utime.ticks_diff(t, btn_down_at) >= DEBOUNCE_MS:
+    held = utime.ticks_diff(t, btn_down_at)
+    if held >= LONG_PRESS_MS:
+      btn_long = True
+    elif held >= DEBOUNCE_MS:
       btn_press = True
     btn_down_at = -1
 
@@ -1823,7 +1829,8 @@ def ap_start(now, reason):
     ap = None
     return
   ap_active = True
-  log("WiFi: setup network '%s' open (%s). Join it and open http://%s/" % (essid, reason, AP_IP))
+  log("WiFi: setup network '%s' open (%s). Join it and open http://%s/%s" % (
+    essid, reason, AP_IP, "setup" if wifi_connected else ""))
   web_start()
   load_runtime_data()
 
@@ -2543,7 +2550,9 @@ POST_ROUTES = {
 
 def handle(conn, method, path, qs, body, ctype, now):
   if method == "GET":
-    if path == "/" and ap_active:
+    # While the home network is joined (setup opened by the button), / stays the
+    # normal page for LAN users and the setup page is at /setup.
+    if ap_active and (path == "/setup" or (path == "/" and not wifi_connected)):
       send_static(conn, SETUP_PAGE, "text/html; charset=utf-8")
     elif path == "/":
       send_page(conn)
@@ -2706,7 +2715,7 @@ log("Controller ready.")
 # ---------------------------------------------------------------- main loop
 
 def control_step(now):
-  global manual_running, btn_blank_start, fan_was_active, mem_logged_at, dbg_beat_at
+  global manual_running, btn_blank_start, fan_was_active, mem_logged_at, dbg_beat_at, btn_long
 
   if reset_due_at is not None and utime.ticks_diff(now, reset_due_at) >= 0:
     fan_pin.value(0)
@@ -2742,6 +2751,9 @@ def control_step(now):
     btn_blank_start = None
   if button_pressed() and not blanked:
     toggle_fan(now)
+  if btn_long:
+    btn_long = False
+    ap_start(now, "button held")
 
   # 3. Handle one web request, if any
   web_poll(now)

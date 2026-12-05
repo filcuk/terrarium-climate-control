@@ -51,7 +51,7 @@ $("f").onsubmit=function(e){
   fetch("/api/wifi-setup",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({ssid:$("ssid").value,password:pw})})
   .then(function(r){return r.ok?r.json():r.text().then(function(t){throw new Error(t)})})
-  .then(function(){say("Saved. The board is restarting. Reconnect to your home WiFi and open http://"+host+".local/")})
+  .then(function(){$("f").hidden=true;say("Saved. The board is restarting. Reconnect to your home WiFi and open http://"+host+".local/")})
   .catch(function(err){$("save").disabled=false;say(err.message||"Save failed.",1)});
 };
 </script>
