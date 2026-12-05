@@ -80,13 +80,14 @@ mpremote connect auto cp dist/main.py :main.py
 mpremote connect auto cp dist/terrarium.mpy :terrarium.mpy
 mpremote connect auto cp dist/index.html :index.html
 mpremote connect auto cp dist/index.html.gz :index.html.gz
+mpremote connect auto cp dist/setup.html :setup.html
 mpremote connect auto cp dist/icon.webp :icon.webp
 mpremote connect auto cp dist/favicon.ico :favicon.ico
-mpremote connect auto cp wifi.cfg :wifi.cfg
+mpremote connect auto cp wifi.cfg :wifi.cfg   # optional, see WiFi setup
 mpremote connect auto reset
 ```
 
-6. Reset the board. Once it's on WiFi, the log shows the address & IP.
+6. Reset the board. Once it's on WiFi, the log shows the address & IP. Without `wifi.cfg`, the board opens its setup network instead (see [WiFi setup](#wifi-setup)).
 7. Open that address in a browser on the same network.
 
 ## Development
@@ -110,6 +111,22 @@ Explanations in `main.py` are `#` comments. A docstring is kept in memory for th
 
 - **Safe mode:** hold the button while the board powers up or resets. The controller and WiFi don't start, so Thonny or mpremote can always connect.
 
+### WiFi setup
+
+When the board has no usable WiFi, it opens its own network so you can enter the credentials from a phone:
+
+1. Join the WiFi network **`<hostname>-setup`** (default `terrarium-setup`). Password: **`terrarium`** (change it with `ap_password=` in `wifi.cfg`).
+2. Open **http://192.168.4.1/**, pick your network, enter the password, and press **Save and restart**.
+3. Reconnect the phone to your home WiFi and open `http://<hostname>.local/`.
+
+The setup network opens:
+
+- at boot, when `wifi.cfg` is missing or has no `ssid=`;
+- 2 minutes after boot, when the saved network could not be joined;
+- when you hold the button for 5 seconds and release it (any time while running). If the board is already on your WiFi, the setup page is at http://192.168.4.1/setup and the normal page stays at `/`.
+
+While it is open, the board keeps retrying the saved network and closes the setup network once it joins (for example after a router comes back from a power cut). Retries pause while a phone is connected to the setup network. Saving keeps the other lines in `wifi.cfg` (hostname, timezone).
+
 ### NFC tags
 
 Write a URL to an NFC tag (for example with the NFC Tools app). Scanning it logs a maintenance entry and shows a confirmation.
@@ -128,7 +145,8 @@ Write a URL to an NFC tag (for example with the NFC Tools app). Scanning it logs
 
 | Event                              | Result                                                                 |
 | ---------------------------------- | ---------------------------------------------------------------------- |
-| WiFi not configured or can't connect | The fan and button still work. The board keeps retrying WiFi in the background, waiting longer between attempts, up to every 10 minutes. |
+| WiFi not configured or can't connect | The fan and button still work. The setup network opens (at once without `wifi.cfg`, after 2 minutes otherwise). The board keeps retrying WiFi in the background, waiting longer between attempts, up to every 10 minutes, and pauses while a phone is on the setup network. |
+| Button held 5 s, then released | Setup network opens. A shorter press toggles the fan as usual. |
 | Network wedged while showing connected | The board probes the gateway every 5 minutes; recovers through web rebind, STA rejoin, interface bounce, then resets after 3 failed cycles. Logged in `events.log`. |
 | Errors inside the loop (less than 20)         | Logged and skipped; 20 consecutive errors reset the board                    |
 | Clock not synced yet               | Schedule stays off. The fan card says "Waiting for clock". On-demand still works. The board retries every minute. |
@@ -151,9 +169,10 @@ Write a URL to an NFC tag (for example with the NFC Tools app). Scanning it logs
 | `terrarium.mpy` | yes           | Compiled controller, written to `dist/` by `python build.py`. Copy this to the board next to the launcher. |
 | `index.html`   | yes            | The web page, streamed from flash.                                                                                     |
 | `index.html.gz` | yes           | Compressed copy of the page. `build.py` refreshes it. Served instead of `index.html` unless `index.html` is newer. |
+| `setup.html`   | yes            | WiFi setup page, served only while the setup network is open. Copied by `build.py`. |
 | `icon.webp`    | yes            | Brand mark next to the site title. Copied from `res/` by `build.py`. |
 | `favicon.ico`  | yes            | Browser tab icon. Generated from `res/icon.png`; copied by `build.py`. |
-| `wifi.cfg`     | yes            | WiFi credentials. Copy `wifi.cfg.example`, fill it in, and save it on the board as `wifi.cfg`.                         |
+| `wifi.cfg`     | optional       | WiFi credentials. Copy `wifi.cfg.example`, fill it in, and save it on the board as `wifi.cfg`, or let the [setup page](#wifi-setup) write it. |
 | `schedule.cfg` | no             | Created when you save Ventilation from the web page. |
 | `settings.cfg` | no             | Sensor interval, log size, timezone, maintenance categories, recording pause, and daily reset. |
 | `events.log`   | no             | Rolling log of system status, warnings, and errors. |

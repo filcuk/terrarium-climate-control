@@ -1,4 +1,6 @@
 # Copy this file to the board as wifi.cfg and fill in your network.
+# Without it, the board opens a setup network (<hostname>-setup) where ssid
+# and password can be entered from a phone; see README "WiFi setup".
 ssid=YourNetworkName
 password=YourWifiPassword
 
@@ -10,3 +12,7 @@ hostname=terrarium1
 # UTC, Europe/London, Europe/Paris, America/New_York, America/Chicago,
 # America/Denver, America/Los_Angeles. Default is Europe/London.
 timezone=Europe/London
+
+# Optional: password for the setup network (8-63 characters).
+# Defaults to "terrarium".
+# ap_password=ChangeMe123
