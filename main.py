@@ -55,6 +55,10 @@ DAILY_RESET_WINDOW_S = 60
 # Climate history is folded as it ages: raw, 1h, 4h, 12h, then dropped after 30 days.
 # 500 is only a guard. A 5-minute readout for 30 days is about 410 points.
 HISTORY_HARD_CAP = 500
+LOAD_GC_LINES = 20  # collect this often while reading history files at boot
+# Collect after this many bytes are allocated, so the heap is cleaned before it
+# fills. A full heap on the ESP32 port grows into IDF memory that WiFi/TCP need.
+GC_THRESHOLD = 12 * 1024
 FAN_KEEP_S = 7 * DAY_S
 FAN_RUNS_MAX = 500  # guard for a stuck fan; a normal week stays well under this
 CHART_MAX_POINTS = 200
@@ -1173,10 +1177,16 @@ def load_history():
   # heap into IDF socket memory (idf_largest dropped to ~3KB after boot load),
   # and new TCP accepts then fail while the listen socket still looks fine.
   # Compaction is persisted on the next store/delete.
+  # Collect every few lines too: when the heap fills, the ESP32 port grows it
+  # from IDF memory instead of collecting, and the history rows then pin it.
   global history_stored_at
   history[:] = []
   interval_s = max(1, sensor_interval_ms // SECOND)
+  seen = 0
   for line in read_lines(HISTORY_FILE):
+    seen += 1
+    if seen % LOAD_GC_LINES == 0:
+      gc.collect()
     parts = line.split(",")
     if len(parts) < 3:
       continue
@@ -1225,6 +1235,8 @@ def load_fan_runs():
   seen = 0
   for line in read_lines(FAN_HISTORY_FILE):
     seen += 1
+    if seen % LOAD_GC_LINES == 0:
+      gc.collect()
     parts = line.split(",")
     if len(parts) < 2:
       continue
@@ -2674,6 +2686,10 @@ if btn_pin.value() == 0:
   print("--> (Not holding it? The button is miswired: use the DIAGONAL legs.)")
   sys.exit()
 
+try:
+  gc.threshold(GC_THRESHOLD)
+except AttributeError:
+  pass
 load_settings()
 load_log()
 load_schedule()
