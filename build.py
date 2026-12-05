@@ -3,7 +3,8 @@
     python build.py
 
 Writes dist/main.py (a short launcher), dist/terrarium.mpy (the compiled
-controller), dist/index.html, dist/index.html.gz, and the site icons.
+controller), dist/index.html, dist/index.html.gz, dist/setup.html (WiFi
+setup page served by the setup access point), and the site icons.
 
 The board runs main.py only. Importing terrarium.mpy skips compiling the
 controller on the device, which is what frees the memory Wi-Fi needs.
@@ -58,6 +59,7 @@ def main():
     packed = gzip.compress(html, compresslevel=9)
     (DIST / "index.html.gz").write_bytes(packed)
     (ROOT / "index.html.gz").write_bytes(packed)
+    shutil.copy2(ROOT / "setup.html", DIST / "setup.html")
     for name in ("icon.webp", "favicon.ico"):
         src = ROOT / "res" / name
         if not src.is_file():

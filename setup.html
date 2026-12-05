@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Terrarium WiFi setup</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:420px;margin:0 auto;padding:16px;background:#eef2ee;color:#1b1f1b}
+.brand{display:flex;align-items:center;gap:10px;margin:4px 0 16px}
+.brand img{width:40px;height:40px;border-radius:50%}
+h1{font-size:1.15em;margin:0}
+.card{background:#fff;border-radius:14px;padding:16px 18px;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+label{display:block;font-size:.85em;color:#555;margin:12px 0 4px}
+input{width:100%;font:inherit;padding:9px 10px;border:1px solid #c9d3c9;border-radius:8px}
+.row{display:flex;gap:8px;align-items:center;margin-top:8px;font-size:.85em;color:#555}
+.row input{width:auto}
+button{margin-top:16px;width:100%;font:inherit;font-weight:600;padding:10px;border:0;border-radius:8px;background:#2d6a4f;color:#fff;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+#msg{margin-top:12px;font-size:.9em;min-height:1.2em}
+.err{color:#c0392b}
+p{font-size:.85em;color:#555;margin:0 0 4px}
+</style></head><body>
+<div class="brand"><img src="/icon.webp" alt=""><h1>WiFi setup</h1></div>
+<div class="card">
+<p>Enter the WiFi network the terrarium should join. The board restarts after saving.</p>
+<form id="f">
+<label for="ssid">Network name</label>
+<input id="ssid" list="nets" maxlength="32" required autocomplete="off" autocapitalize="off" spellcheck="false">
+<datalist id="nets"></datalist>
+<label for="pw">Password</label>
+<input id="pw" type="password" maxlength="63" autocomplete="off">
+<div class="row"><input id="show" type="checkbox"><label for="show" style="margin:0">Show password</label></div>
+<button id="save" type="submit">Save and restart</button>
+</form>
+<div id="msg"></div>
+</div>
+<script>
+var $=function(id){return document.getElementById(id)};
+var host="terrarium";
+fetch("/api/wifi-scan").then(function(r){return r.json()}).then(function(d){
+  if(d.hostname)host=d.hostname;
+  (d.ssids||[]).forEach(function(n){var o=document.createElement("option");o.value=n;$("nets").appendChild(o)});
+}).catch(function(){});
+$("show").onchange=function(){$("pw").type=this.checked?"text":"password"};
+function say(t,bad){$("msg").textContent=t;$("msg").className=bad?"err":""}
+$("f").onsubmit=function(e){
+  e.preventDefault();
+  var pw=$("pw").value;
+  if(pw&&pw.length<8){say("Password must be at least 8 characters, or empty for an open network.",1);return}
+  $("save").disabled=true;say("Saving...");
+  fetch("/api/wifi-setup",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({ssid:$("ssid").value,password:pw})})
+  .then(function(r){return r.ok?r.json():r.text().then(function(t){throw new Error(t)})})
+  .then(function(){say("Saved. The board is restarting. Reconnect to your home WiFi and open http://"+host+".local/")})
+  .catch(function(err){$("save").disabled=false;say(err.message||"Save failed.",1)});
+};
+</script>
+</body></html>

@@ -24,6 +24,7 @@ FILES = (
   ("terrarium.mpy", "terrarium.mpy"),
   ("index.html", "index.html"),
   ("index.html.gz", "index.html.gz"),
+  ("setup.html", "setup.html"),
   ("icon.webp", "icon.webp"),
   ("favicon.ico", "favicon.ico"),
 )

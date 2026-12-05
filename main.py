@@ -98,6 +98,7 @@ MAINT_FILE = "maintenance.hist"
 PAUSE_FILE = "pause.hist"
 PAGE_FILE = "index.html"
 PAGE_GZ = "index.html.gz"
+SETUP_PAGE = "setup.html"
 ICON_WEBP = "icon.webp"
 FAVICON_ICO = "favicon.ico"
 # Path -> (flash file, content type)
@@ -178,6 +179,9 @@ ap_active = False
 ap_ssids = []
 ever_joined = False
 wifi_started_at = 0
+# Set after credentials are saved, so the reply is sent before the reset.
+RESET_AFTER_SAVE_MS = 1500
+reset_due_at = None
 # History stays on flash until WiFi has joined (or a short offline wait), so the
 # driver still has a large free heap block while associating.
 history_loaded = False
@@ -1845,6 +1849,43 @@ def ap_has_clients():
     return False
 
 
+def save_wifi_credentials(ssid, password):
+  # Replace ssid= and password= in wifi.cfg. Comments, hostname, timezone and
+  # ap_password stay as they are.
+  ssid = str(ssid).strip()
+  password = str(password)
+  if not 1 <= len(ssid) <= 32:
+    raise ValueError("Network name must be 1-32 characters.")
+  if password and not 8 <= len(password) <= 63:
+    raise ValueError("Password must be 8-63 characters, or empty for an open network.")
+  for text in (ssid, password):
+    if "\r" in text or "\n" in text:
+      raise ValueError("Line breaks are not allowed.")
+  lines = []
+  try:
+    with open(WIFI_CFG) as f:
+      for line in f:
+        lines.append(line.rstrip("\r\n"))
+  except OSError:
+    pass
+  new = {"ssid": "ssid=" + ssid, "password": "password=" + password}
+  out = []
+  for line in lines:
+    key = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else ""
+    if key in new:
+      # First occurrence is replaced in place; any duplicate is dropped.
+      if new[key] is not None:
+        out.append(new[key])
+        new[key] = None
+    else:
+      out.append(line)
+  for key in ("ssid", "password"):
+    if new[key] is not None:
+      out.append(new[key])
+  if not write_lines(WIFI_CFG, out):
+    raise ValueError("Could not write %s." % WIFI_CFG)
+
+
 def wifi_start(now):
   global wifi_cfg, wifi_started_at
   wifi_cfg = read_cfg(WIFI_CFG)
@@ -2403,6 +2444,18 @@ def api_maintenance_delete(data, now):
   return maintenance_json()
 
 
+def api_wifi_setup(data, now):
+  # Only while the setup network is open, so the LAN page cannot change WiFi.
+  global reset_due_at
+  if not ap_active:
+    raise ValueError("WiFi setup is only available on the setup network.")
+  ssid = str(data["ssid"])
+  save_wifi_credentials(ssid, str(data.get("password", "")))
+  log("WiFi: credentials saved for '%s' from the setup page; restarting." % ssid.strip())
+  reset_due_at = utime.ticks_add(now, RESET_AFTER_SAVE_MS)
+  return {"ok": True}
+
+
 def api_sensor(data, now):
   sensor_read_now(now)
 
@@ -2478,6 +2531,7 @@ POST_ROUTES = {
   "/api/maintenance": api_maintenance,
   "/api/tap": api_tap,
   "/api/sensor": api_sensor,
+  "/api/wifi-setup": api_wifi_setup,
   "/api/history-delete": api_history_delete,
   "/api/maintenance-delete": api_maintenance_delete,
   "/api/purge-log": lambda data, now: purge_log(),
@@ -2489,8 +2543,12 @@ POST_ROUTES = {
 
 def handle(conn, method, path, qs, body, ctype, now):
   if method == "GET":
-    if path == "/":
+    if path == "/" and ap_active:
+      send_static(conn, SETUP_PAGE, "text/html; charset=utf-8")
+    elif path == "/":
       send_page(conn)
+    elif path == "/api/wifi-scan":
+      send_json(conn, {"ssids": ap_ssids, "hostname": hostname or DEFAULT_HOSTNAME})
     elif path in STATIC_FILES:
       send_static(conn, STATIC_FILES[path][0], STATIC_FILES[path][1])
     elif path == "/api/status":
@@ -2650,6 +2708,9 @@ log("Controller ready.")
 def control_step(now):
   global manual_running, btn_blank_start, fan_was_active, mem_logged_at, dbg_beat_at
 
+  if reset_due_at is not None and utime.ticks_diff(now, reset_due_at) >= 0:
+    fan_pin.value(0)
+    machine.reset()
   refresh_tz()
   wifi_poll(now)
   # #region agent log
