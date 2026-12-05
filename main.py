@@ -1691,6 +1691,16 @@ def wifi_set_hostname():
     log("WiFi: could not set hostname '%s'; use the IP address instead." % name)
 
 
+def wifi_power_save_off():
+  # Modem sleep (the default) keeps outbound traffic working but drops inbound
+  # TCP and mDNS multicast on some APs, so the page stops loading while the
+  # gateway probe still passes. Mains powered: keep the radio awake.
+  try:
+    wlan.config(pm=wlan.PM_NONE)
+  except (AttributeError, ValueError, OSError) as e:
+    log("WiFi: could not disable power save (%s)." % e)
+
+
 def wifi_start(now):
   global wlan, wifi_cfg
   wifi_cfg = read_cfg(WIFI_CFG)
@@ -1709,6 +1719,7 @@ def wifi_start(now):
     wlan = None
     log("WiFi: could not start (%s)." % e)
     return
+  wifi_power_save_off()
   log("WiFi: connecting to '%s'..." % wifi_cfg["ssid"])
   wifi_connect(now)
 
@@ -1857,6 +1868,7 @@ def net_recover_run(now, step):
   except OSError as e:
     log("Network: bounce failed (%s)." % e)
     return
+  wifi_power_save_off()
   wifi_connect(now)
 
 
