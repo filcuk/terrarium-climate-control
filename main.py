@@ -71,6 +71,7 @@ DEFAULT_CATEGORIES = ("Mist", "Feed", "Soil", "Deco")
 MAX_CATEGORIES = 8
 MAX_CATEGORY_LEN = 24
 NOTE_MAX = 120
+TAP_DEDUPE_S = 60  # an NFC tap skips a kind already logged this recently
 # Rows written before categories were names, shown as the default labels.
 LEGACY_KINDS = {"mist": "Mist", "feed": "Feed", "soil": "Soil", "deco": "Deco"}
 
@@ -1541,7 +1542,7 @@ def load_maintenance():
   gc.collect()
 
 
-def record_maintenance(kind, text=""):
+def record_maintenance(kind, text="", save=True):
   global maint_rev
   stored = match_category(kind)
   if stored is None:
@@ -1557,7 +1558,8 @@ def record_maintenance(kind, text=""):
   now_ts = utime.time()
   maintenance.append((now_ts, stored, note))
   trim_rows(maintenance, 0, now_ts - MAINT_KEEP_S, MAINT_MAX)
-  rewrite_maintenance_file()
+  if save:
+    rewrite_maintenance_file()
   maint_rev += 1
 
 
@@ -2289,12 +2291,70 @@ def api_maintenance(data, now):
   return maintenance_json()
 
 
+def api_tap(data, now):
+  # NFC tag: log each kind unless it was already logged in the last TAP_DEDUPE_S.
+  kinds = data["kinds"]
+  if not isinstance(kinds, list) or not kinds:
+    raise ValueError("No kind given.")
+  if not time_synced:
+    raise ValueError("Clock not synced.")
+  wanted = []
+  for kind in kinds[:MAX_CATEGORIES]:
+    stored = match_category(str(kind).strip())
+    if stored is None or stored == "note":
+      raise ValueError("Unknown kind: %s" % kind)
+    if stored not in wanted:
+      wanted.append(stored)
+  now_ts = utime.time()
+  logged, skipped = [], []
+  for stored in wanted:
+    recent = False
+    for ts, k, _ in maintenance:
+      if k == stored and ts >= now_ts - TAP_DEDUPE_S:
+        recent = True
+        break
+    if recent:
+      skipped.append(stored)
+    else:
+      record_maintenance(stored, save=False)
+      logged.append(stored)
+  if logged:
+    rewrite_maintenance_file()
+    log("NFC tap: logged %s" % ", ".join(logged))
+  t = utime.localtime(now_ts + tz_offset_s)
+  return {"logged": logged, "skipped": skipped, "time": "%02d:%02d" % (t[3], t[4])}
+
+
+# Opened by an NFC tag (/tap?kind=Mist,Feed). The script posts JSON to /api/tap
+# so the write keeps the same cross-site protection as the dashboard.
+TAP_PAGE = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Terrarium</title>
+<style>body{font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;
+justify-content:center;min-height:90vh;margin:0;text-align:center;background:#f4f6f4;color:#1c241f}
+@media(prefers-color-scheme:dark){body{background:#141a16;color:#e4ebe6}}
+#i{font-size:5rem;line-height:1}#m{font-size:1.4rem;margin:1rem}a{color:inherit;opacity:.7}
+.ok #i{color:#2e9d5b}.bad #i{color:#d0453c}</style></head>
+<body><div id="i">&hellip;</div><div id="m">Logging&hellip;</div><a href="/">Open dashboard</a>
+<script>
+var I=document.getElementById("i"),M=document.getElementById("m");
+function done(ok,t){document.body.className=ok?"ok":"bad";I.textContent=ok?"\\u2713":"\\u2717";M.textContent=t}
+var k=(new URLSearchParams(location.search).get("kind")||"").split(",").map(function(s){return s.trim()}).filter(Boolean);
+if(!k.length)done(false,"No kind in the URL. Use /tap?kind=Mist");
+else fetch("/api/tap",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kinds:k})})
+.then(function(r){return r.ok?r.json():r.text().then(function(t){throw new Error(t)})})
+.then(function(d){var p=[];if(d.logged.length)p.push(d.logged.join(" + ")+" logged \\u00b7 "+d.time);
+if(d.skipped.length)p.push(d.skipped.join(" + ")+" already logged");done(true,p.join(". "))})
+.catch(function(e){done(false,e.message||"Could not reach the board.")});
+</script></body></html>"""
+
+
 # Each returns the reply body, or None to reply with the status.
 POST_ROUTES = {
   "/api/button": api_button,
   "/api/schedule": api_schedule,
   "/api/settings": api_settings,
   "/api/maintenance": api_maintenance,
+  "/api/tap": api_tap,
   "/api/sensor": api_sensor,
   "/api/history-delete": api_history_delete,
   "/api/maintenance-delete": api_maintenance_delete,
@@ -2325,6 +2385,8 @@ def handle(conn, method, path, qs, body, ctype, now):
       send_json(conn, history_json(query_int(qs, "days", 7), page))
     elif path == "/api/maintenance":
       send_json(conn, maintenance_json())
+    elif path == "/tap":
+      send(conn, "200 OK", "text/html; charset=utf-8", TAP_PAGE)
     elif path == "/api/download":
       which = ""
       for part in qs.split("&"):

@@ -110,6 +110,20 @@ Explanations in `main.py` are `#` comments. A docstring is kept in memory for th
 
 - **Safe mode:** hold the button while the board powers up or resets. The controller and WiFi don't start, so Thonny or mpremote can always connect.
 
+### NFC tags
+
+Write a URL to an NFC tag (for example with the NFC Tools app). Scanning it logs a maintenance entry and shows a confirmation.
+
+| Tag            | URL                                         |
+| -------------- | ------------------------------------------- |
+| Mist           | `http://terrarium.local/tap?kind=Mist`      |
+| Feed           | `http://terrarium.local/tap?kind=Feed`      |
+| Mist and Feed  | `http://terrarium.local/tap?kind=Mist,Feed` |
+
+- Any maintenance category works, in any letter case (Note does not).
+- A kind already logged in the last 60 seconds is skipped and shown as "already logged", so reopening the tab does not log it twice.
+- The phone must be on the same WiFi. If `.local` does not open on the phone, use the board's IP address instead and give the board a fixed IP in the router.
+
 ### Behaviour summary
 
 | Event                              | Result                                                                 |
