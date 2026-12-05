@@ -121,6 +121,13 @@ NET_RECOVER_GAP_MS = 30 * SECOND
 NET_RECOVER_BOUNCE_GAP_MS = 2 * MINUTE
 NET_RECOVER_MAX_CYCLES = 3
 NET_BOUNCE_OFF_MS = 500
+# Setup access point. Opens when wifi.cfg has no ssid, or the first join after
+# boot keeps failing. SSID is <hostname>-setup; the page is at http://192.168.4.1/
+AP_SSID_SUFFIX = "-setup"
+DEFAULT_AP_PASSWORD = "terrarium"  # WPA2 needs 8-63 chars; override with ap_password= in wifi.cfg
+AP_AFTER_FAIL_MS = 2 * MINUTE
+AP_IP = "192.168.4.1"
+AP_SCAN_MAX = 15
 SEND_CHUNK = 1024
 
 # State Variables
@@ -164,6 +171,13 @@ net_health_at = 0
 net_recover_step = -1
 net_recover_cycles = 0
 net_recover_at = 0
+# Setup access point state. ap_ssids is scanned once, before the AP goes up,
+# because a scan later would knock phones off the AP.
+ap = None
+ap_active = False
+ap_ssids = []
+ever_joined = False
+wifi_started_at = 0
 # History stays on flash until WiFi has joined (or a short offline wait), so the
 # driver still has a large free heap block while associating.
 history_loaded = False
@@ -1732,16 +1746,11 @@ def wifi_power_save_off():
     log("WiFi: could not disable power save (%s)." % e)
 
 
-def wifi_start(now):
-  global wlan, wifi_cfg
-  wifi_cfg = read_cfg(WIFI_CFG)
-  apply_zone(wifi_cfg)
-  if settings_timezone:
-    apply_settings_zone(settings_timezone)
-  if not wifi_cfg.get("ssid"):
-    log("WiFi: no %s with ssid=... found, web interface disabled." % WIFI_CFG)
-    return
-  wifi_set_hostname()
+def sta_start():
+  # Bring up the station interface. Returns False if the driver refused.
+  global wlan
+  if wlan is not None:
+    return True
   gc.collect()
   try:
     wlan = network.WLAN(network.STA_IF)
@@ -1749,8 +1758,107 @@ def wifi_start(now):
   except OSError as e:
     wlan = None
     log("WiFi: could not start (%s)." % e)
-    return
+    return False
   wifi_power_save_off()
+  return True
+
+
+def ap_scan():
+  # Nearby network names for the setup page, strongest first. Runs before the
+  # AP is up; a scan with phones on the AP would drop them.
+  ap_ssids[:] = []
+  # The driver refuses to scan while a join attempt is in progress.
+  try:
+    if not wlan.isconnected():
+      wlan.disconnect()
+  except OSError:
+    pass
+  try:
+    found = wlan.scan()
+  except OSError as e:
+    log("WiFi: scan failed (%s)." % e)
+    return
+  found.sort(key=lambda row: row[3], reverse=True)
+  for row in found:
+    try:
+      name = row[0].decode()
+    except (UnicodeError, AttributeError):
+      continue
+    if name and name not in ap_ssids:
+      ap_ssids.append(name)
+      if len(ap_ssids) >= AP_SCAN_MAX:
+        break
+  found = None
+  gc.collect()
+
+
+def ap_start(now, reason):
+  # Open the setup network. The station keeps retrying the saved network beside it.
+  global ap, ap_active
+  if ap_active or not sta_start():
+    return
+  ap_scan()
+  essid = (hostname or DEFAULT_HOSTNAME) + AP_SSID_SUFFIX
+  password = wifi_cfg.get("ap_password", "") or DEFAULT_AP_PASSWORD
+  if not 8 <= len(password) <= 63:
+    log("WiFi: ap_password must be 8-63 characters; using the default.")
+    password = DEFAULT_AP_PASSWORD
+  gc.collect()
+  try:
+    ap = network.WLAN(network.AP_IF)
+    ap.active(True)
+    ap.config(essid=essid, password=password,
+              authmode=getattr(network, "AUTH_WPA2_PSK", 3))
+  except OSError as e:
+    log("WiFi: could not open setup network (%s)." % e)
+    try:
+      if ap is not None:
+        ap.active(False)
+    except OSError:
+      pass
+    ap = None
+    return
+  ap_active = True
+  log("WiFi: setup network '%s' open (%s). Join it and open http://%s/" % (essid, reason, AP_IP))
+  web_start()
+  load_runtime_data()
+
+
+def ap_stop():
+  global ap, ap_active
+  if ap is None:
+    return
+  try:
+    ap.active(False)
+  except OSError:
+    pass
+  ap = None
+  ap_active = False
+  log("WiFi: setup network closed.")
+
+
+def ap_has_clients():
+  # A phone on the setup network means someone is configuring; hold STA retries.
+  try:
+    return len(ap.status("stations")) > 0
+  except (OSError, TypeError, AttributeError, ValueError):
+    return False
+
+
+def wifi_start(now):
+  global wifi_cfg, wifi_started_at
+  wifi_cfg = read_cfg(WIFI_CFG)
+  apply_zone(wifi_cfg)
+  if settings_timezone:
+    apply_settings_zone(settings_timezone)
+  wifi_started_at = now
+  wifi_set_hostname()
+  if not wifi_cfg.get("ssid"):
+    log("WiFi: no %s with ssid=... found." % WIFI_CFG)
+    ap_start(now, "no WiFi configured")
+    return
+  if not sta_start():
+    return
   log("WiFi: connecting to '%s'..." % wifi_cfg["ssid"])
   wifi_connect(now)
 
@@ -1989,12 +2097,20 @@ def load_runtime_data():
 
 
 def wifi_poll(now):
-  global wifi_connected, device_ip, wifi_retry_ms, net_joined_at, net_health_at
+  global wifi_connected, device_ip, wifi_retry_ms, net_joined_at, net_health_at, ever_joined
   if wlan is None:
+    return
+  if not wifi_cfg.get("ssid"):
+    # Setup network only; nothing to join until credentials are saved.
     return
   if wlan.isconnected():
     if not wifi_connected:
       wifi_connected = True
+      ever_joined = True
+      if ap_active:
+        # Rebind the web server once the setup network is gone.
+        web_stop()
+        ap_stop()
       wifi_retry_ms = WIFI_RETRY_MIN_MS
       net_joined_at = now
       net_health_at = now
@@ -2026,6 +2142,12 @@ def wifi_poll(now):
     # #endregion
     log("WiFi: connection lost, reconnecting...")
     wifi_connect(now)
+  elif (not ever_joined and not ap_active and
+        utime.ticks_diff(now, wifi_started_at) >= AP_AFTER_FAIL_MS):
+    ap_start(now, "could not join '%s'" % wifi_cfg["ssid"])
+  elif ap_active and ap_has_clients():
+    # Someone is on the setup network; a join attempt would hop channels under them.
+    pass
   elif utime.ticks_diff(now, wifi_attempt_at) >= wifi_retry_ms:
     log("WiFi: not connected yet, retrying (next retry in %s)." % fmt_duration(wifi_retry_ms))
     wifi_retry_ms = min(wifi_retry_ms * 2, WIFI_RETRY_MAX_MS)
